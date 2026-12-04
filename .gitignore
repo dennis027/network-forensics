@@ -6,4 +6,4 @@ backend/staticfiles/
 frontend/node_modules/
 frontend/dist/
 .ruff_cache/
-lab/
+/lab/
