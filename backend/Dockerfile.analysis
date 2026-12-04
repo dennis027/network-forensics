@@ -1,0 +1,32 @@
+# Analysis sandbox: Zeek (bulk dissection), TShark (on-demand packets/streams),
+# Suricata (signatures). Runs untrusted captures, so it is locked down in compose:
+# non-root, read-only root fs, no capabilities, no egress, evidence mounted read-only.
+FROM zeek/zeek:lts
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10 \
+    PATH=/opt/venv/bin:/usr/local/zeek/bin:$PATH \
+    ZEEK_BIN=/usr/local/zeek/bin/zeek
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tshark suricata python3-venv ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --home /app app
+WORKDIR /app
+
+COPY requirements.txt requirements-analysis.txt requirements-dev.txt ./
+ARG INSTALL_DEV=false
+RUN python3 -m venv /opt/venv && pip install -r requirements-analysis.txt \
+ && if [ "$INSTALL_DEV" = "true" ]; then pip install -r requirements-dev.txt; fi
+
+COPY --chown=app:app . .
+RUN mkdir -p /data/evidence /data/artifacts /data/ingest /data/rules && chown -R app:app /data
+
+USER app
+CMD ["celery", "-A", "config", "worker", "-Q", "analysis", "-l", "info", "--concurrency", "1", "-n", "analysis@%h"]

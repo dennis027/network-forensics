@@ -1,0 +1,40 @@
+# Hosted image (Render): the API, the task threads and the analysis tools in ONE container.
+# Build context is the repository root (it ships demo/lab.pcap):
+#   docker build -f backend/Dockerfile.render -t tracehound/render .
+# The Docker Compose stack does not use this file: there the API (Dockerfile) and the
+# sandboxed analysis worker (Dockerfile.analysis) are separate. See docs/deploy-render.md.
+FROM zeek/zeek:lts
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10 \
+    PATH=/opt/venv/bin:/usr/local/zeek/bin:$PATH \
+    ZEEK_BIN=/usr/local/zeek/bin/zeek \
+    TRACEHOUND_INPROCESS_TASKS=true
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tshark suricata python3-venv ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --home /app app
+WORKDIR /app
+
+COPY backend/requirements.txt ./
+RUN python3 -m venv /opt/venv && pip install -r requirements.txt
+
+COPY --chown=app:app backend/ ./
+COPY --chown=app:app deploy/render-start.sh deploy/gunicorn_render.py /app/deploy/
+COPY --chown=app:app demo/lab.pcap /app/demo/lab.pcap
+RUN DJANGO_SECRET_KEY=build DATABASE_URL=sqlite:////tmp/build.db \
+    python manage.py collectstatic --noinput -v 0 \
+ && chmod 0555 /app/deploy/render-start.sh \
+ && chmod 0444 /app/demo/lab.pcap \
+ && mkdir -p /data/evidence /data/artifacts /data/ingest /data/rules && chown -R app:app /data
+
+USER app
+EXPOSE 10000
+CMD ["/app/deploy/render-start.sh"]

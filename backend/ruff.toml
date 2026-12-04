@@ -1,0 +1,11 @@
+line-length = 120
+target-version = "py312"
+extend-exclude = ["apps/*/migrations/*"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ", "S"]
+ignore = ["S101"]  # assert is how pytest works
+
+[lint.per-file-ignores]
+"**/tests/*" = ["S105", "S106"]
+"conftest.py" = ["S105"]

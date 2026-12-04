@@ -1,0 +1,77 @@
+%YAML 1.1
+---
+# Tracehound offline Suricata config: read one capture, write alerts only (EVE JSON).
+# HOME_NET is set per run from DETECTION_HOME_NETS; rule files are passed with -S.
+vars:
+  address-groups:
+    HOME_NET: "[10.0.0.0/8,172.16.0.0/12,192.168.0.0/16]"
+    EXTERNAL_NET: "!$HOME_NET"
+    HTTP_SERVERS: "$HOME_NET"
+    SMTP_SERVERS: "$HOME_NET"
+    SQL_SERVERS: "$HOME_NET"
+    DNS_SERVERS: "$HOME_NET"
+    TELNET_SERVERS: "$HOME_NET"
+    AIM_SERVERS: "$EXTERNAL_NET"
+    DC_SERVERS: "$HOME_NET"
+    DNP3_SERVER: "$HOME_NET"
+    DNP3_CLIENT: "$HOME_NET"
+    MODBUS_CLIENT: "$HOME_NET"
+    MODBUS_SERVER: "$HOME_NET"
+    ENIP_CLIENT: "$HOME_NET"
+    ENIP_SERVER: "$HOME_NET"
+  port-groups:
+    HTTP_PORTS: "80"
+    SHELLCODE_PORTS: "!80"
+    ORACLE_PORTS: 1521
+    SSH_PORTS: 22
+    DNP3_PORTS: 20000
+    MODBUS_PORTS: 502
+    FILE_DATA_PORTS: "[$HTTP_PORTS,110,143]"
+    FTP_PORTS: 21
+    GENEVE_PORTS: 6081
+    VXLAN_PORTS: 4789
+    TEREDO_PORTS: 3544
+
+classification-file: /etc/suricata/classification.config
+reference-config-file: /etc/suricata/reference.config
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert:
+            tagged-packets: no
+
+logging:
+  default-log-level: warning
+  outputs:
+    - console:
+        enabled: yes
+    - file:
+        enabled: no
+
+# Captures from SPAN ports and offloaded NICs routinely carry bad checksums.
+stream:
+  checksum-validation: no
+  reassembly:
+    depth: 1mb
+pcap-file:
+  checksum-checks: no
+
+app-layer:
+  protocols:
+    http: { enabled: yes }
+    tls: { enabled: yes, detection-ports: { dp: 443 } }
+    dns: { tcp: { enabled: yes, detection-ports: { dp: 53 } }, udp: { enabled: yes, detection-ports: { dp: 53 } } }
+    ssh: { enabled: yes }
+    smtp: { enabled: yes }
+    ftp: { enabled: yes }
+    smb: { enabled: yes, detection-ports: { dp: 139, 445 } }
+
+unix-command:
+  enabled: no
+
+stats:
+  enabled: no

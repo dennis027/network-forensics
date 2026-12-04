@@ -1,0 +1,4 @@
+# Analysis sandbox image: the backend runtime plus lab-capture tooling.
+-r requirements.txt
+scapy>=2.6,<2.7
+cryptography>=43

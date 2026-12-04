@@ -1,0 +1,2 @@
+{"ts":"2026-11-20T08:05:00.160400Z","uid":"CLkZp4O8daSy6QuDc","id.orig_h":"10.20.0.23","id.orig_p":49443,"id.resp_h":"192.0.2.10","id.resp_p":22,"name":"SSH_max_packet_length_exceeded","addl":"4255777250 > 8388608","notice":false,"peer":"zeek","source":"SSH"}
+{"ts":"2026-11-20T09:40:00.080400Z","uid":"CdJObc3n6Jkx7YODyk","id.orig_h":"10.20.0.99","id.orig_p":64587,"id.resp_h":"10.20.0.10","id.resp_p":22,"name":"SSH_max_packet_length_exceeded","addl":"2471442363 > 8388608","notice":false,"peer":"zeek","source":"SSH"}
