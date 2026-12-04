@@ -136,3 +136,48 @@ def test_saved_hunts_ownership(client_for, analyst, other_analyst):
 def test_hunt_library(client_for, analyst):
     lib = client_for(analyst).get("/api/telemetry/hunt-library/").json()
     assert len(lib["hunts"]) >= 10 and "user_agent" in lib["fields"]["http"]
+
+
+def test_graph_keeps_flagged_pairs_and_names_hosts(analyst):
+    from apps.detections.models import Detection
+    from apps.telemetry import graph
+
+    inv = f.make_case(analyst)
+    e = f.make_evidence(inv, analyst)
+    for i in range(30):  # a busy scan star that would otherwise fill the top-N
+        for _ in range(3):
+            f.conn(e, "10.20.0.66", f"10.20.1.{i}", 445)
+    for i in range(20):
+        f.conn(e, "10.20.0.30", "198.51.100.7", 443, t=i)
+    f.conn(e, "10.20.0.23", "203.0.113.50", 443, out=900, inb=100)
+    f.dns(e, "10.20.0.23", "c2.example.net.", answers=["203.0.113.50"])
+    f.tls(e, "10.20.0.30", "198.51.100.7", server_name="updates.vendor.test")
+    f.http(e, "10.20.0.30", "198.51.100.7", host="198.51.100.7")
+
+    def det(rule, sev, src, dst):
+        Detection.objects.create(investigation=inv, evidence=e, rule_id=rule, fingerprint=f"{rule}{src}{dst}",
+                                 title=rule, severity=sev, confidence=80, explanation="x", src_ip=src, dst_ip=dst,
+                                 first_seen=f.at(0), last_seen=f.at(1))
+
+    det("beaconing", "high", "10.20.0.23", "203.0.113.50")
+    det("port_scan", "medium", "10.20.0.66", None)
+    out = graph.build([e], limit=10, investigation=inv)
+
+    c2 = next(x for x in out["edges"] if x["dst"] == "203.0.113.50")
+    assert c2["detections"] == {"count": 1, "max_severity": "high", "rules": ["beaconing"]}
+    assert c2["bytes"] == 1000
+    nodes = {n["id"]: n for n in out["nodes"]}
+    assert nodes["203.0.113.50"]["name"] == "c2.example.net"
+    assert nodes["10.20.0.66"]["rules"] == ["port_scan"] and nodes["10.20.0.66"]["max_severity"] == "medium"
+    assert out["edges"][0]["dst"] == "203.0.113.50"  # flagged pairs lead
+    assert out["truncated"] and out["total_edges"] == 32
+    assert "beaconing" in out["rule_names"]
+
+    wide = graph.build([e], limit=100, investigation=inv)
+    names = {n["id"]: n["name"] for n in wide["nodes"]}
+    assert names["198.51.100.7"] == "updates.vendor.test"  # TLS SNI beats an IP-literal Host header
+    assert all(x["detections"] is None for x in wide["edges"] if x["dst"] != "203.0.113.50")
+
+    Detection.objects.filter(rule_id="beaconing").update(status="false_positive")
+    cleared = graph.build([e], limit=10, investigation=inv)
+    assert all(x["detections"] is None for x in cleared["edges"])
