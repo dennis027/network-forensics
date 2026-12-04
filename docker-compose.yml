@@ -1,0 +1,202 @@
+# Tracehound — base stack. Dev overrides live in compose.dev.yml.
+name: tracehound
+
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    args:
+      INSTALL_DEV: ${INSTALL_DEV:-false}
+  image: tracehound/backend:${TAG:-latest}
+  env_file: .env
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy: { resources: { limits: { cpus: "2", memory: 1g } } }
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    deploy: { resources: { limits: { cpus: "1", memory: 512m } } }
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *backend-common
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    networks: [internal]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backend:
+    <<: *backend-common
+    volumes: ["evidence:/data/evidence", "artifacts:/data/artifacts:ro"]
+    networks: [internal, edge]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health/', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    deploy: { resources: { limits: { cpus: "2", memory: 1g } } }
+
+  worker:
+    <<: *backend-common
+    command: ["celery", "-A", "config", "worker", "-Q", "default", "-l", "info", "--concurrency", "2"]
+    volumes: ["evidence:/data/evidence:ro"]
+    networks: [internal]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME --timeout 5 | grep -q pong"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
+    deploy: { resources: { limits: { cpus: "2", memory: 1g } } }
+
+  # Parses untrusted captures. Locked down harder than anything else in the stack:
+  # evidence read-only, no egress (internal network only), no capabilities, read-only
+  # root filesystem, pids/memory/CPU limits, and per-tool timeouts in the code.
+  analysis-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.analysis
+      args:
+        INSTALL_DEV: ${INSTALL_DEV:-false}
+    image: tracehound/analysis:${TAG:-latest}
+    env_file: .env
+    environment:
+      ANALYSIS_MEMORY_LIMIT_BYTES: "3221225472"
+      DB_WORK_MEM: 64MB  # detection aggregations (docs/PERFORMANCE.md)
+      # The sandbox parses hostile captures: give it none of the platform's other secrets.
+      # (environment overrides env_file.) Nothing on the analysis queue signs sessions.
+      DJANGO_SECRET_KEY: analysis-sandbox-key-unused-by-design-never-signs-sessions-0000
+      AUDIT_ANCHOR_KEY: ""
+      METRICS_TOKEN: ""
+      ABUSEIPDB_API_KEY: ""
+      DEMO_PASSWORD: ""
+    volumes: ["evidence:/data/evidence:ro", "artifacts:/data/artifacts", "suricata-rules:/data/rules:ro"]
+    networks: [internal]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d analysis@$$HOSTNAME --timeout 5 | grep -q pong"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
+    deploy: { resources: { limits: { cpus: "4", memory: 4g, pids: 512 } } }
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    build:
+      context: ./frontend
+    image: tracehound/web:${TAG:-latest}
+    ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8088}:8080"]
+    networks: [edge]
+    depends_on:
+      backend: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy: { resources: { limits: { cpus: "1", memory: 256m } } }
+    restart: unless-stopped
+    logging: *logging
+
+  # --- Optional live capture (Phase 7): docker compose --profile sensor up -d -----------
+  # The most privileged container in the stack: host networking + NET_RAW/NET_ADMIN.
+  # It holds no secrets and reaches nothing else; it only writes files to the ingest volume.
+  sensor:
+    build: { context: ./sensor }
+    image: tracehound/sensor:${TAG:-latest}
+    profiles: [sensor]
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_RAW, NET_ADMIN, SETUID, SETGID, CHOWN, KILL]  # KILL: tini signals tcpdump after it drops to nobody
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      SENSOR_INTERFACE: ${SENSOR_INTERFACE:-}
+      SENSOR_ROTATE_SECONDS: ${SENSOR_ROTATE_SECONDS:-300}
+      SENSOR_RING_FILES: ${SENSOR_RING_FILES:-288}
+      SENSOR_BPF: ${SENSOR_BPF:-}
+    volumes: ["ingest:/data/ingest"]
+    deploy: { resources: { limits: { cpus: "1", memory: 256m } } }
+    restart: unless-stopped
+    logging: *logging
+
+  # Turns each finished capture into evidence in $SENSOR_INVESTIGATION (same path as an upload).
+  ingest:
+    <<: *backend-common
+    profiles: [sensor]
+    command: ["python", "manage.py", "run_ingest", "--interval", "60"]
+    volumes: ["evidence:/data/evidence", "ingest:/data/ingest:ro"]
+    networks: [internal]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    deploy: { resources: { limits: { cpus: "1", memory: 512m } } }
+
+networks:
+  # No route to the outside world for data stores and workers.
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  evidence:
+  artifacts:
+  ingest:
+  suricata-rules:  # optional extra Suricata rules (make rules-update)

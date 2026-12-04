@@ -1,0 +1,55 @@
+# Development overrides: hot reload for backend and frontend.
+#   docker compose -f docker-compose.yml -f compose.dev.yml up
+services:
+  backend:
+    build: { args: { INSTALL_DEV: "true" } }
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    read_only: false
+    volumes: ["./backend:/app"]
+    environment: { DJANGO_DEBUG: "true" }
+  worker:
+    volumes: ["./backend:/app"]
+  analysis-worker:
+    volumes: ["./backend:/app", "evidence:/data/evidence:ro", "artifacts:/data/artifacts", "suricata-rules:/data/rules:ro"]
+  migrate:
+    volumes: ["./backend:/app"]
+  web:
+    build:
+      context: ./frontend
+      target: dev
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "8080"]
+    read_only: false
+    volumes: ["./frontend/src:/app/src", "./frontend/index.html:/app/index.html"]
+    environment: { VITE_API_TARGET: "http://backend:8000" }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+
+  # Test runner: docker compose -f docker-compose.yml -f compose.dev.yml run --rm test
+  test:
+    build: { context: ./backend, args: { INSTALL_DEV: "true" } }
+    image: tracehound/backend:dev
+    env_file: .env
+    environment: { DJANGO_SECURE_COOKIES: "false" }
+    command: ["pytest"]
+    volumes: ["./backend:/app"]
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    profiles: [test]
+
+  # Real-tool tests (Zeek/TShark/Suricata) in the sandbox image:
+  #   make test-analysis
+  test-analysis:
+    build: { context: ./backend, dockerfile: Dockerfile.analysis, args: { INSTALL_DEV: "true" } }
+    image: tracehound/analysis:dev
+    env_file: .env
+    environment: { DJANGO_SECURE_COOKIES: "false" }
+    command: ["pytest", "-m", "tools"]
+    volumes: ["./backend:/app"]
+    tmpfs: [/tmp]
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    profiles: [test]
