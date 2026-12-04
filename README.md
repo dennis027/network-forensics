@@ -30,6 +30,20 @@ analyst's triage verdict with written reasoning). Reports keep that distinction.
 | Demo | `make demo` seeds a guided investigation from a synthetic lab capture, with a 10-step checklist |
 | Audit and ops | Append-only, hash-chained audit log with signed off-host anchors. Prometheus metrics, backup and restore scripts, a load-test write-up. |
 
+## Hosted demo
+
+The frontend runs on GitHub Pages and the API on Render (free plan), with the database on Neon:
+**https://dennis027.github.io/network-forensics/**. Sign in as `analyst` / `explore-the-capture`
+and open the "Lab: compromised workstation…" case. The API sleeps when idle, so the first
+sign-in can take a minute.
+
+The hosted API is one container. It holds the API, background task threads and the real
+Zeek, TShark and Suricata, with token sign-in instead of cookies. It does not have the
+Compose stack's isolated analysis sandbox, so use it with lab captures only. CI builds the
+hosted image and runs it under the free plan's 512 MB memory limit. A smoke test then checks
+the full case end to end, and only after it passes does CI migrate Neon and deploy. Setup,
+limits and security trade-offs: [docs/deploy-render.md](docs/deploy-render.md).
+
 ## Quick start
 
 Requirements: Docker with Compose v2.
@@ -124,4 +138,3 @@ Errors always use the shape `{"error": {"code", "message", "details"}}`.
   docs/PERFORMANCE.md for measured limits.
 - Behind Docker's port proxy, the audit log records the Docker gateway as the client IP.
   Behind a real reverse proxy it records the proxy-supplied `X-Real-IP`.
-# network-forensics
