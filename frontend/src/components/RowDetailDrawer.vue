@@ -28,7 +28,7 @@ const PIVOTABLE: Record<string, string> = { src_ip: "ip", dst_ip: "ip", uid: "ui
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 flex justify-end bg-black/40" @mousedown.self="emit('close')">
+  <div class="fixed inset-0 !m-0 z-40 flex justify-end bg-black/40" @mousedown.self="emit('close')">
     <aside class="flex h-full w-full max-w-xl flex-col border-l border-ink-700 bg-ink-900 shadow-2xl" role="dialog" aria-modal="true" :aria-label="`${kind} record`">
       <header class="panel-header">
         <div>

@@ -74,7 +74,7 @@ onMounted(() => ctx.load().catch(() => undefined));
 
 <template>
   <div class="flex min-h-screen">
-    <div v-if="mobileOpen" class="fixed inset-0 z-30 bg-black/40 lg:hidden" @click="mobileOpen = false" />
+    <div v-if="mobileOpen" class="fixed inset-0 !m-0 z-30 bg-black/40 lg:hidden" @click="mobileOpen = false" />
     <aside :class="['fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col border-r border-ink-700 bg-ink-900 transition-all lg:sticky lg:top-0 lg:h-screen lg:translate-x-0',
                     collapsed ? 'w-[76px]' : 'w-64', mobileOpen ? 'translate-x-0' : '-translate-x-full']">
       <RouterLink to="/" class="flex h-16 shrink-0 items-center gap-3 px-5">

@@ -225,7 +225,7 @@ onMounted(async () => {
       </form>
     </ModalDialog>
 
-    <div v-if="selected" class="fixed inset-0 z-40 flex justify-end bg-black/40" @mousedown.self="selected = null">
+    <div v-if="selected" class="fixed inset-0 !m-0 z-40 flex justify-end bg-black/40" @mousedown.self="selected = null">
       <aside class="flex h-full w-full max-w-xl flex-col border-l border-ink-700 bg-ink-900 shadow-2xl" role="dialog" aria-modal="true" aria-label="Indicator">
         <header class="panel-header">
           <div class="min-w-0">

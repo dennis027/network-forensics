@@ -109,4 +109,5 @@ export const CUSTODY_LABELS: Record<string, string> = {
   analysis_completed: "Analysis completed",
   analysis_failed: "Analysis failed",
   metadata_updated: "Metadata updated",
+  restored: "Restored to the evidence store (hash matched)",
 };

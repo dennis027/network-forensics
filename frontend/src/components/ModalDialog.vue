@@ -13,7 +13,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
-  <div class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[12vh]" @mousedown.self="emit('close')">
+  <div class="fixed inset-0 !m-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[12vh]" @mousedown.self="emit('close')">
     <div :class="['panel w-full shadow-2xl', width ?? 'max-w-lg']" role="dialog" aria-modal="true" :aria-label="title">
       <div class="panel-header">
         <h2 class="font-semibold text-ink-100">{{ title }}</h2>

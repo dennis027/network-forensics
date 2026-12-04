@@ -84,7 +84,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 flex justify-end bg-black/40" @mousedown.self="emit('close')">
+  <div class="fixed inset-0 !m-0 z-40 flex justify-end bg-black/40" @mousedown.self="emit('close')">
     <aside class="flex h-full w-full max-w-2xl flex-col border-l border-ink-700 bg-ink-900 shadow-2xl" role="dialog" aria-modal="true" aria-label="Detection">
       <header class="panel-header items-start">
         <div class="min-w-0">
