@@ -50,8 +50,8 @@ async function submit() {
       <div class="mb-6 flex items-center gap-3">
         <img :src="asset('favicon.svg')" alt="" class="h-10 w-10" />
         <div>
-          <h1 class="text-lg font-semibold">Tracehound</h1>
-          <p class="text-ink-400">Network forensics &amp; threat hunting</p>
+          <h1 class="text-lg font-semibold text-white">Tracehound</h1>
+          <p class="text-slate-400">Network forensics &amp; threat hunting</p>
         </div>
       </div>
       <form class="panel space-y-4 p-6" @submit.prevent="submit">
