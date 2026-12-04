@@ -5,7 +5,7 @@ This guide puts Tracehound on free hosting:
 | Part | Where | URL |
 |---|---|---|
 | Frontend (Vue build) | GitHub Pages | `https://dennis027.github.io/network-forensics/` |
-| API, task threads, Zeek/TShark/Suricata | Render web service (Docker, free plan) | `https://network-forensics.onrender.com` |
+| API, task threads, Zeek/TShark/Suricata | Render **Web Service** (Docker runtime, free instance) | `https://network-forensics.onrender.com` |
 | PostgreSQL 16 | Neon (free plan) | connection string in Render's `DATABASE_URL` |
 
 The Docker Compose stack (`make up`, docs/DEPLOYMENT.md) is still the way to run Tracehound
@@ -32,7 +32,7 @@ verification.
 ### 1. Neon
 
 1. Create a project in **AWS US East 2 (Ohio)**. That is the region next to Render's Ohio
-   region, which `render.yaml` uses.
+   region, where you create the Web Service.
 2. Copy the **direct** connection string, the one whose host has no `-pooler`. Use it with
    `?sslmode=require`:
    `postgresql://USER:PASSWORD@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`.
@@ -41,23 +41,72 @@ verification.
    with it (`DISABLE_SERVER_SIDE_CURSORS`, no `work_mem`), but one gunicorn process does not
    need a pooler.
 
-### 2. Render
+### 2. Render: create a Web Service
 
-1. **New → Blueprint** and pick this repository. Render reads `render.yaml`.
-2. It asks for `DATABASE_URL`: paste the Neon string from step 1.
-3. The first build takes about 10 minutes, because the image carries Zeek, TShark and
-   Suricata. On first start the server:
+In the Render dashboard choose **New → Web Service**, connect the GitHub repository
+`dennis027/network-forensics`, and fill in:
+
+| Field | Value |
+|---|---|
+| Name | `network-forensics` (gives `https://network-forensics.onrender.com` if the name is free) |
+| Language / Runtime | **Docker** |
+| Branch | `main` |
+| Region | **Ohio (US East)**, next to the Neon database |
+| Root Directory | *(leave empty: the repository root)* |
+| Dockerfile Path | `./backend/Dockerfile.render` |
+| Docker Build Context Directory | `.` |
+| Docker Command | *(leave empty: the image starts `/app/deploy/render-start.sh`)* |
+| Instance Type | **Free** |
+
+Under **Advanced**:
+
+| Field | Value |
+|---|---|
+| Health Check Path | `/api/health/` |
+| Auto-Deploy | **Off**. CI deploys through the Deploy Hook after the tests pass (step 4). |
+| Build Filters → Included Paths (optional) | `backend/**`, `deploy/**`, `demo/lab.pcap`, `.dockerignore` |
+
+**Environment variables.** Add these under **Environment** (use **Generate** for the two
+secrets):
+
+| Key | Value |
+|---|---|
+| `DATABASE_URL` | the Neon connection string from step 1 |
+| `DJANGO_SECRET_KEY` | **Generate**, or `python3 -c "import secrets; print(secrets.token_urlsafe(50))"` |
+| `DEMO_ADMIN_PASSWORD` | **Generate**. This is the password of `admin` and `lead`, and it is not public. |
+| `DJANGO_DEBUG` | `false` |
+| `DJANGO_ALLOWED_HOSTS` | `.onrender.com` |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | `https://dennis027.github.io` |
+| `DJANGO_SECURE_COOKIES` | `true` |
+| `DJANGO_ADMIN_ENABLED` | `false` |
+| `TRACEHOUND_AUTH_MODE` | `token` |
+| `TRACEHOUND_INPROCESS_TASKS` | `true` |
+| `CORS_ALLOWED_ORIGINS` | `https://dennis027.github.io,http://localhost:5173` |
+| `TRUSTED_PROXY_COUNT` | `1` |
+| `DEMO_MODE` | `true` |
+| `DEMO_PASSWORD` | `explore-the-capture` (public: it must equal `VITE_DEMO_PASSWORD` in `frontend/.env.ghpages`) |
+| `EVIDENCE_MAX_BYTES` | `52428800` |
+| `ANALYSIS_TOOL_TIMEOUT` | `600` |
+| `SIGNIN_TOKEN_TTL_SECONDS` | `28800` |
+
+The same settings are written down in `render.yaml`. You don't need that file when you
+create the service by hand. If you prefer **New → Blueprint**, Render creates the identical
+service from it.
+
+Then **Create Web Service**:
+
+1. The first build takes about 10 minutes, because the image carries Zeek, TShark and
+   Suricata.
+2. On first start the server:
    - runs migrations;
    - creates the demo accounts;
    - loads the guided demo case;
    - analyses the case's capture with the real tools.
-   This takes about a minute after the port opens.
-4. Generated secrets are under the service's **Environment** tab:
-   - `DJANGO_SECRET_KEY`;
-   - `DEMO_ADMIN_PASSWORD`, the password of `admin` and `lead`, which is not public.
-5. If the service did not get the name `network-forensics`, note its URL. You need it in
+   This takes about a minute after the port opens. **Logs** shows
+   `Created INV-… with evidence …`, then the analysis.
+3. If the URL is not `https://network-forensics.onrender.com`, note it. You need it in
    step 3.
-6. **Settings → Deploy Hook**: copy the URL for step 4.
+4. **Settings → Deploy Hook**: copy the URL for step 4.
 
 ### 3. GitHub Pages
 
@@ -88,9 +137,8 @@ Create a GitHub environment named `production` with two secrets:
 | `NEON_DATABASE_URL` | the same string as Render's `DATABASE_URL` |
 | `RENDER_DEPLOY_HOOK_URL` | from Render → Settings → Deploy Hook |
 
-Auto-Deploy is off in `render.yaml`, so an untested commit never reaches Render.
-Frontend-only commits don't rebuild the API (Render `buildFilter`, plus the "Did the API
-change?" step).
+Auto-Deploy is off on the Web Service, so an untested commit never reaches Render.
+Frontend-only commits don't rebuild the API (the "Did the API change?" step).
 
 ### 5. Check it
 
@@ -110,7 +158,7 @@ sign-in and one sign-out.
 | `lead`, `admin` | `DEMO_ADMIN_PASSWORD` (Render → Environment) | Finalise reports, manage users and rules |
 
 Every start resets these passwords to the configured values. If you change the public
-password, change it in **both** `render.yaml` (`DEMO_PASSWORD`) and
+password, change it in **both** the Web Service's `DEMO_PASSWORD` (and `render.yaml`) and
 `frontend/.env.ghpages` (`VITE_DEMO_PASSWORD`).
 
 ## Limits of the free plans

@@ -1,4 +1,5 @@
-# Render Blueprint: the Tracehound API as one free web service, next to a Neon database.
+# Render Blueprint (optional). The service can also be created by hand as a Web Service:
+# docs/deploy-render.md step 2 lists the same settings. Kept so the configuration is in git.
 # Ohio sits next to Neon's AWS us-east-2 region: create the Neon project there.
 #
 # What differs from the Docker Compose stack (full guide: docs/deploy-render.md):

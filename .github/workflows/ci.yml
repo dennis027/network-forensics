@@ -89,7 +89,7 @@ jobs:
   # Needs two secrets in the "production" environment (Settings → Environments):
   #   NEON_DATABASE_URL       the same connection string as Render's DATABASE_URL
   #   RENDER_DEPLOY_HOOK_URL  Render → network-forensics → Settings → Deploy Hook
-  # Render's Auto-Deploy is off (render.yaml), so untested commits are never deployed.
+  # Turn Auto-Deploy off on the Render Web Service, so untested commits are never deployed.
   deploy-api:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [backend, hosted-image]
