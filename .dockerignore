@@ -1,0 +1,12 @@
+# Only the hosted (Render) image builds from the repository root: send it the backend, the
+# demo capture and the start-up files, nothing else (no .env, no frontend, no lab output).
+*
+!backend/
+!demo/lab.pcap
+!deploy/
+backend/.env
+backend/staticfiles/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/

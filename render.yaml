@@ -1,0 +1,68 @@
+# Render Blueprint: the Tracehound API as one free web service, next to a Neon database.
+# Ohio sits next to Neon's AWS us-east-2 region: create the Neon project there.
+#
+# What differs from the Docker Compose stack (full guide: docs/deploy-render.md):
+#   - ONE container runs the API, the task threads and Zeek/TShark/Suricata
+#     (TRACEHOUND_INPROCESS_TASKS); no Redis, no separate sandboxed analysis worker.
+#   - The frontend is on GitHub Pages, so sign-in uses bearer tokens (TRACEHOUND_AUTH_MODE).
+#   - The free plan has no persistent disk: the demo capture is restored from the image on
+#     every start (only if its SHA-256 matches), and uploaded captures are lost on restart.
+#     Telemetry, detections, notes and reports live in Neon and survive.
+services:
+  - type: web
+    name: network-forensics   # served at network-forensics.onrender.com (if the name is free)
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerContext: .
+    dockerfilePath: ./backend/Dockerfile.render
+    healthCheckPath: /api/health/
+    autoDeploy: false   # CI deploys through the Deploy Hook after tests and migrations pass
+    # Frontend-only and docs-only commits don't rebuild the API image.
+    buildFilter:
+      paths:
+        - backend/**
+        - deploy/**
+        - demo/lab.pcap
+        - render.yaml
+        - .dockerignore
+    envVars:
+      - key: DATABASE_URL
+        sync: false   # Neon DIRECT connection string (host without "-pooler"), ?sslmode=require
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: .onrender.com
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        value: https://dennis027.github.io
+      - key: DJANGO_SECURE_COOKIES
+        value: "true"
+      - key: DJANGO_ADMIN_ENABLED
+        value: "false"   # the Django admin is a second, cookie-based sign-in: off on the public demo
+      - key: TRACEHOUND_AUTH_MODE
+        value: token
+      - key: TRACEHOUND_INPROCESS_TASKS
+        value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://dennis027.github.io,http://localhost:5173
+      # Render's proxy appends the client address to X-Forwarded-For; trust that one hop only.
+      - key: TRUSTED_PROXY_COUNT
+        value: "1"
+      - key: DEMO_MODE
+        value: "true"
+      # Shared public demo accounts (analyst, viewer). The sign-in page shows this password:
+      # keep it equal to VITE_DEMO_PASSWORD in frontend/.env.ghpages.
+      - key: DEMO_PASSWORD
+        value: explore-the-capture
+      # admin and lead are NOT public: their password is generated (see the Environment tab).
+      - key: DEMO_ADMIN_PASSWORD
+        generateValue: true
+      # 512 MB of RAM, a temporary disk and Neon's 0.5 GB free storage: keep uploads small.
+      - key: EVIDENCE_MAX_BYTES
+        value: "52428800"
+      - key: ANALYSIS_TOOL_TIMEOUT
+        value: "600"
+      - key: SIGNIN_TOKEN_TTL_SECONDS
+        value: "28800"
