@@ -1,17 +1,20 @@
 <script setup lang="ts">
-// Host communication graph: internal hosts (blue), external hosts (amber); a red ring marks
-// hosts involved in open detections. Edge width ~ log(connections). Drag to pan, wheel to zoom.
+// Network Graph: the home network on the left, the outside world on the right, one line per
+// conversation. Coloured lines and labels are conversations a detection fired on; grey lines
+// are ordinary traffic. Hosts that only talked to one busy hub fold into a single "N hosts" card.
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, type Paginated } from "@/api/client";
 import type { Evidence, InvestigationListItem } from "@/api/types";
-import type { GraphData, GraphEdge, GraphNode } from "@/api/analysis";
+import type { GraphData, GraphEdge } from "@/api/analysis";
 import { formatBytes, formatDateTime, formatNumber } from "@/utils/format";
+import {
+  CARD_H, CARD_W, COLUMNS, SEVERITY_COLOR, SEVERITY_RANK, layout as computeLayout, linksOf,
+  type Card, type GraphMode, type Link,
+} from "@/utils/graphLayout";
 import EmptyState from "@/components/EmptyState.vue";
 import ErrorBanner from "@/components/ErrorBanner.vue";
 import SeverityBadge from "@/components/SeverityBadge.vue";
-
-interface P extends GraphNode { x: number; y: number; vx: number; vy: number }
 
 const route = useRoute();
 const router = useRouter();
@@ -20,109 +23,100 @@ const evidence = ref<Evidence[]>([]);
 const investigation = ref(String(route.query.investigation ?? ""));
 const evidenceId = ref("");
 const limit = ref(150);
-const onlyFlagged = ref(false);
+const mode = ref<GraphMode>("flagged");
 const data = ref<GraphData | null>(null);
-const nodes = ref<P[]>([]);
 const error = ref<string | null>(null);
-const selected = ref<P | null>(null);
-const hoverEdge = ref<GraphEdge | null>(null);
+const loading = ref(false);
+const selectedId = ref<string | null>(null);
+const hoverId = ref<string | null>(null);
+const hoverLink = ref<Link | null>(null);
 
-const W = 1200;
-const H = 800;
-const view = ref({ x: 0, y: 0, w: W, h: H });
+const view = computed(() => (data.value ? computeLayout(data.value, mode.value) : null));
+const cardById = computed(() => new Map((view.value?.cards ?? []).map((c) => [c.id, c])));
+const selected = computed(() => (selectedId.value ? cardById.value.get(selectedId.value) ?? null : null));
+const focusId = computed(() => hoverId.value ?? selectedId.value);
+const near = computed(() => {
+  if (!view.value || !focusId.value) return null;
+  const ids = new Set([focusId.value]);
+  for (const l of linksOf(view.value, focusId.value)) { ids.add(l.a); ids.add(l.b); }
+  return ids;
+});
+const touches = (l: Link) => !focusId.value || l.a === focusId.value || l.b === focusId.value;
 
-function layout(g: GraphData) {
-  const n = g.nodes.length;
-  const pts: P[] = g.nodes.map((node, i) => {
-    const a = (2 * Math.PI * i) / Math.max(n, 1);
-    const r = node.internal ? 150 : 330;
-    return { ...node, x: W / 2 + r * Math.cos(a), y: H / 2 + r * Math.sin(a), vx: 0, vy: 0 };
-  });
-  const idx = new Map(pts.map((p, i) => [p.id, i]));
-  const links = g.edges.map((e) => [idx.get(e.src)!, idx.get(e.dst)!, e.connections] as const).filter(([a, b]) => a !== undefined && b !== undefined);
-  const k = Math.sqrt((W * H) / Math.max(n, 1)) * 0.6;
-  for (let step = 0; step < 300; step++) {
-    const cool = 1 - step / 300;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const dx = pts[i].x - pts[j].x;
-        const dy = pts[i].y - pts[j].y;
-        const d2 = Math.max(dx * dx + dy * dy, 25);
-        const f = (k * k) / d2;
-        pts[i].vx += dx * f * 0.02; pts[i].vy += dy * f * 0.02;
-        pts[j].vx -= dx * f * 0.02; pts[j].vy -= dy * f * 0.02;
-      }
-    }
-    for (const [a, b] of links) {
-      const dx = pts[b].x - pts[a].x;
-      const dy = pts[b].y - pts[a].y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      const f = ((d - k) / d) * 0.05;
-      pts[a].vx += dx * f; pts[a].vy += dy * f;
-      pts[b].vx -= dx * f; pts[b].vy -= dy * f;
-    }
-    for (const p of pts) {
-      p.vx += (W / 2 - p.x) * 0.005;
-      p.vy += (H / 2 - p.y) * 0.005;
-      const speed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
-      const max = 30 * cool + 1;
-      if (speed > max) { p.vx = (p.vx / speed) * max; p.vy = (p.vy / speed) * max; }
-      p.x += p.vx; p.y += p.vy;
-      p.vx *= 0.6; p.vy *= 0.6;
-    }
-  }
-  nodes.value = pts;
-  view.value = { x: 0, y: 0, w: W, h: H };
+const maxBytes = computed(() => Math.max(1, ...(view.value?.links ?? []).map((l) => l.bytes)));
+const strokeWidth = (l: Link) => 1.2 + 5 * (Math.log10(l.bytes + 1) / Math.log10(maxBytes.value + 1));
+const ruleName = (id: string) => data.value?.rule_names?.[id] ?? id;
+const linkLabel = (l: Link) => {
+  const first = ruleName(l.rules[0]);
+  const text = l.rules.length > 1 ? `${first} +${l.rules.length - 1}` : first;
+  return text.length > 28 ? `${text.slice(0, 27)}…` : text;
+};
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+// Rule labels: nudge apart so stacked conversations stay readable.
+const pills = computed(() => {
+  // Only links crossing the middle get a label: arcs beside a column have no room for one.
+  const flagged = (view.value?.links ?? []).filter((l) => l.rules.length && l.mid.anchor === "middle")
+    .map((l) => ({ l, y: l.mid.y })).sort((a, b) => a.y - b.y);
+  let last = Number.NEGATIVE_INFINITY;
+  for (const p of flagged) { p.y = Math.max(p.y, last + 22); last = p.y; }
+  return flagged;
+});
+const pillWidth = (l: Link) => linkLabel(l).length * 6.1 + 18;
+const pillX = (l: Link) => l.mid.x - pillWidth(l) / 2;
+
+const insideCount = computed(() => view.value?.cards.filter((c) => c.internal).reduce((s, c) => s + (c.kind === "group" ? c.members.length : 1), 0) ?? 0);
+const outsideCount = computed(() => view.value?.cards.filter((c) => !c.internal).reduce((s, c) => s + (c.kind === "group" ? c.members.length : 1), 0) ?? 0);
+
+// "What stands out": flagged hosts, worst first.
+const standouts = computed(() => (view.value?.cards ?? [])
+  .filter((c) => c.kind === "host" && c.severity)
+  .sort((a, b) => SEVERITY_RANK[b.severity!] - SEVERITY_RANK[a.severity!] || b.bytes - a.bytes));
+
+// Peers of the selected card, from the raw edges (direction kept).
+interface Peer { ip: string; name: string | null; out: boolean; edge: GraphEdge }
+const peers = computed<Peer[]>(() => {
+  const c = selected.value;
+  if (!c || !view.value) return [];
+  const mine = new Set(c.kind === "group" ? c.members.map((m) => m.id) : [c.id]);
+  const names = new Map(data.value!.nodes.map((n) => [n.id, n.name]));
+  return linksOf(view.value, c.id).flatMap((l) => l.edges)
+    .filter((e) => mine.has(e.src) || mine.has(e.dst))
+    .map((e) => { const out = mine.has(e.src); const ip = out ? e.dst : e.src; return { ip, name: names.get(ip) ?? null, out, edge: e }; })
+    .sort((a, b) => (b.edge.detections ? 1 : 0) - (a.edge.detections ? 1 : 0) || b.edge.bytes - a.edge.bytes);
+});
+const sortedMembers = computed(() => [...(selected.value?.members ?? [])].sort((a, b) => b.bytes - a.bytes));
+
+function select(id: string | null) {
+  selectedId.value = selectedId.value === id ? null : id;
 }
+function selectIp(ip: string) {
+  const c = view.value?.cards.find((x) => x.id === ip || x.members.some((m) => m.id === ip));
+  if (c) selectedId.value = c.id;
+}
+function cardOpacity(c: Card) {
+  return near.value && !near.value.has(c.id) ? 0.3 : 1;
+}
+function linkOpacity(l: Link) {
+  if (focusId.value) return touches(l) ? 1 : 0.07;
+  return l.severity ? 0.95 : 0.45;
+}
+const linkColor = (l: Link) => (l.severity ? SEVERITY_COLOR[l.severity] : undefined);
 
 async function load() {
   if (!investigation.value) return;
   error.value = null;
-  selected.value = null;
+  selectedId.value = null;
+  loading.value = true;
   try {
     const params = evidenceId.value ? { evidence: evidenceId.value, limit: limit.value } : { investigation: investigation.value, limit: limit.value };
     data.value = await api.get<GraphData>("/api/telemetry/graph/", params);
-    layout(filtered.value!);
   } catch (e) {
     data.value = null;
     error.value = e instanceof ApiError ? e.fieldMessage() : "Could not load the graph.";
+  } finally {
+    loading.value = false;
   }
-}
-
-const filtered = computed<GraphData | null>(() => {
-  if (!data.value) return null;
-  if (!onlyFlagged.value) return data.value;
-  const flagged = new Set(data.value.nodes.filter((n) => n.detections).map((n) => n.id));
-  const edges = data.value.edges.filter((e) => flagged.has(e.src) || flagged.has(e.dst));
-  const keep = new Set(edges.flatMap((e) => [e.src, e.dst]));
-  return { ...data.value, edges, nodes: data.value.nodes.filter((n) => keep.has(n.id)) };
-});
-watch(onlyFlagged, () => filtered.value && layout(filtered.value));
-
-const pos = computed(() => new Map(nodes.value.map((p) => [p.id, p])));
-const maxBytes = computed(() => Math.max(1, ...nodes.value.map((n) => n.bytes)));
-const radius = (n: GraphNode) => 4 + 10 * (Math.log10(n.bytes + 1) / Math.log10(maxBytes.value + 1));
-const width = (e: GraphEdge) => 0.5 + Math.log10(e.connections + 1) * 1.4;
-const peers = computed(() => (selected.value && filtered.value
-  ? filtered.value.edges.filter((e) => e.src === selected.value!.id || e.dst === selected.value!.id).sort((a, b) => b.connections - a.connections)
-  : []));
-
-// Pan and zoom.
-let drag: { x: number; y: number } | null = null;
-function down(e: MouseEvent) { drag = { x: e.clientX, y: e.clientY }; }
-function move(e: MouseEvent, svg: SVGSVGElement) {
-  if (!drag) return;
-  const scale = view.value.w / svg.clientWidth;
-  view.value.x -= (e.clientX - drag.x) * scale;
-  view.value.y -= (e.clientY - drag.y) * scale;
-  drag = { x: e.clientX, y: e.clientY };
-}
-function wheel(e: WheelEvent) {
-  const f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
-  const v = view.value;
-  const cx = v.x + v.w / 2;
-  const cy = v.y + v.h / 2;
-  view.value = { w: v.w * f, h: v.h * f, x: cx - (v.w * f) / 2, y: cy - (v.h * f) / 2 };
 }
 
 async function loadEvidence() {
@@ -142,6 +136,7 @@ watch(investigation, async () => {
   await loadEvidence();
   await load();
 });
+watch(mode, () => { selectedId.value = null; });
 </script>
 
 <template>
@@ -149,7 +144,7 @@ watch(investigation, async () => {
     <header class="flex flex-wrap items-end justify-between gap-3">
       <div>
         <h1 class="page-title">Network Graph</h1>
-        <p class="text-ink-400">Who talked to whom. Node size ~ bytes, edge width ~ connections. Click a host for details and pivots.</p>
+        <p class="text-ink-400">Who talked to whom. Your network on the left, the internet on the right. Coloured lines are conversations a detection fired on.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <select v-model="investigation" class="input w-72" aria-label="Investigation">
@@ -159,76 +154,177 @@ watch(investigation, async () => {
           <option value="">All evidence</option>
           <option v-for="e in evidence" :key="e.id" :value="e.id">{{ e.display_name }}</option>
         </select>
-        <select v-model.number="limit" class="input w-32" aria-label="Edges" @change="load">
-          <option :value="75">75 edges</option><option :value="150">150 edges</option><option :value="300">300 edges</option><option :value="500">500 edges</option>
-        </select>
-        <label class="flex items-center gap-1.5 text-xs text-ink-300"><input v-model="onlyFlagged" type="checkbox" /> Only around flagged hosts</label>
       </div>
     </header>
     <ErrorBanner :message="error" />
 
     <EmptyState v-if="data && !data.edges.length" icon="graph" title="No traffic yet" description="The graph appears once a capture in this investigation has been analysed." />
-    <div v-else-if="data" class="grid gap-4 xl:grid-cols-[1fr_320px]">
-      <div class="panel relative overflow-hidden">
-        <svg ref="svg" class="h-[70vh] w-full cursor-grab select-none active:cursor-grabbing" :viewBox="`${view.x} ${view.y} ${view.w} ${view.h}`"
-          role="img" aria-label="Host communication graph" @mousedown="down" @mousemove="move($event, $event.currentTarget as SVGSVGElement)"
-          @mouseup="drag = null" @mouseleave="drag = null" @wheel.prevent="wheel">
-          <g>
-            <line v-for="e in filtered?.edges" :key="`${e.src}-${e.dst}`" :x1="pos.get(e.src)?.x" :y1="pos.get(e.src)?.y" :x2="pos.get(e.dst)?.x" :y2="pos.get(e.dst)?.y"
-              :stroke-width="width(e)" :class="selected && (e.src === selected.id || e.dst === selected.id) ? 'stroke-accent-400' : 'stroke-ink-600'"
-              stroke-opacity="0.7" @mouseenter="hoverEdge = e" @mouseleave="hoverEdge = null" />
-          </g>
-          <g>
-            <g v-for="n in nodes" :key="n.id" class="cursor-pointer" @click.stop="selected = n">
-              <circle v-if="n.detections" :cx="n.x" :cy="n.y" :r="radius(n) + 4" fill="none" stroke="#ef4444" stroke-width="2" />
-              <circle :cx="n.x" :cy="n.y" :r="radius(n)" :class="n.internal ? 'fill-sky-500' : 'fill-amber-500'"
-                :stroke="selected?.id === n.id ? '#fff' : 'none'" stroke-width="2" />
-              <text :x="n.x + radius(n) + 3" :y="n.y + 3" class="fill-ink-300 font-mono" font-size="10">{{ n.id }}</text>
-            </g>
-          </g>
-        </svg>
-        <div class="absolute bottom-2 left-3 flex gap-3 text-[11px] text-ink-400">
-          <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-sky-500" />internal</span>
-          <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500" />external</span>
-          <span><span class="mr-1 inline-block h-2 w-2 rounded-full ring-2 ring-red-500" />open detections</span>
-          <span v-if="data.truncated">top {{ data.edges.length }} of {{ formatNumber(data.total_edges) }} host pairs</span>
+    <div v-else-if="data && view" class="grid gap-4 xl:grid-cols-[1fr_340px]">
+      <div class="panel overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-ink-800 px-4 py-2.5">
+          <div class="inline-flex rounded-lg bg-ink-850 p-0.5 text-xs" role="group" aria-label="What to show">
+            <button v-for="m in (['flagged', 'all'] as const)" :key="m" type="button"
+              :class="['rounded-md px-3 py-1.5 font-medium', mode === m ? 'bg-ink-700 text-ink-100 shadow-sm' : 'text-ink-400 hover:text-ink-200']"
+              :aria-pressed="mode === m" @click="mode = m">
+              {{ m === "flagged" ? "Suspicious activity" : "All traffic" }}
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-400">
+            <span v-for="s in (['critical', 'high', 'medium', 'low'] as const)" :key="s" class="inline-flex items-center gap-1.5 capitalize">
+              <span class="inline-block h-1 w-4 rounded" :style="{ background: SEVERITY_COLOR[s] }" />{{ s }}
+            </span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-1 w-4 rounded bg-ink-600" />no detection</span>
+            <span>thicker = more bytes</span>
+          </div>
         </div>
-        <div v-if="hoverEdge" class="absolute right-3 top-3 rounded bg-ink-950/90 px-2 py-1 text-xs">
-          <span class="mono">{{ hoverEdge.src }} → {{ hoverEdge.dst }}</span> · {{ formatNumber(hoverEdge.connections) }} conns · {{ formatBytes(hoverEdge.bytes) }}
+        <p v-if="view.fallback" class="border-b border-ink-800 bg-ink-850 px-4 py-2 text-xs text-ink-300">
+          No open detections involve these hosts, so all traffic is shown.
+        </p>
+        <p v-else-if="mode === 'flagged' && view.hidden" class="border-b border-ink-800 px-4 py-2 text-xs text-ink-400">
+          Showing conversations of flagged hosts only. {{ formatNumber(view.hidden) }} other host pairs are hidden:
+          <button type="button" class="text-accent-400 hover:underline" @click="mode = 'all'">show all traffic</button>.
+        </p>
+
+        <div class="relative max-h-[72vh] overflow-y-auto" @click.self="select(null)">
+          <svg :viewBox="`0 0 ${view.width} ${view.height}`" class="mx-auto block w-full select-none" :style="{ minWidth: '720px', maxWidth: `${view.width * 1.25}px` }"
+            role="img" aria-label="Hosts inside the network on the left, outside hosts on the right, lines for conversations"
+            @click="select(null)">
+            <text :x="COLUMNS.inside" y="22" class="fill-ink-400" font-size="11" font-weight="600" letter-spacing="0.06em">INSIDE · {{ insideCount }} HOSTS</text>
+            <text :x="COLUMNS.outside" y="22" class="fill-ink-400" font-size="11" font-weight="600" letter-spacing="0.06em">OUTSIDE · {{ outsideCount }} HOSTS</text>
+
+            <g fill="none">
+              <path v-for="l in view.links" :key="l.id" :d="l.path" :stroke="linkColor(l)" :class="l.severity ? '' : 'stroke-ink-500'"
+                :stroke-width="strokeWidth(l)" :stroke-opacity="linkOpacity(l)" stroke-linecap="round" class="transition-[stroke-opacity]" />
+              <!-- wide invisible hit area for hovering a line -->
+              <path v-for="l in view.links" :key="`hit-${l.id}`" :d="l.path" stroke="transparent" stroke-width="12" class="cursor-help"
+                @mouseenter="hoverLink = l" @mouseleave="hoverLink = null" />
+            </g>
+
+            <g v-for="p in pills" :key="`pill-${p.l.id}`" :opacity="focusId && !touches(p.l) ? 0.1 : 1" class="pointer-events-none">
+              <rect :x="pillX(p.l)" :y="p.y - 10" :width="pillWidth(p.l)" height="20" rx="10" class="fill-ink-950" :stroke="linkColor(p.l)" stroke-width="1.2" />
+              <text :x="pillX(p.l) + pillWidth(p.l) / 2" :y="p.y + 4" text-anchor="middle" font-size="11" font-weight="500" :fill="linkColor(p.l)">{{ linkLabel(p.l) }}</text>
+            </g>
+
+            <g v-for="c in view.cards" :key="c.id" :transform="`translate(${c.x},${c.y})`" :opacity="cardOpacity(c)"
+              class="cursor-pointer transition-opacity" role="button" :aria-label="`${c.label}${c.sub ? ` ${c.sub}` : ''}`"
+              @mouseenter="hoverId = c.id" @mouseleave="hoverId = null" @click.stop="select(c.id)">
+              <rect :width="CARD_W" :height="CARD_H" rx="8" :stroke-dasharray="c.kind === 'group' ? '4 3' : undefined"
+                :class="['fill-ink-900', selectedId === c.id ? 'stroke-accent-400' : 'stroke-ink-700']" :stroke-width="selectedId === c.id ? 2 : 1" />
+              <rect v-if="c.severity" x="0" y="0" width="5" :height="CARD_H" rx="2" :fill="SEVERITY_COLOR[c.severity]" />
+              <text x="14" y="19" font-size="12.5" font-weight="600" class="fill-ink-100">{{ clip(c.label, 24) }}</text>
+              <text x="14" y="35" font-size="10.5" class="fill-ink-400 font-mono">{{ clip(c.sub ?? (c.internal ? "inside" : "outside"), 34) }}</text>
+              <text :x="CARD_W - 10" y="19" font-size="10.5" text-anchor="end" class="fill-ink-400">{{ formatBytes(c.bytes) }}</text>
+              <text v-if="c.rules.length" :x="CARD_W - 10" y="35" font-size="10.5" text-anchor="end" font-weight="600" :fill="SEVERITY_COLOR[c.severity!]">
+                {{ c.rules.length }} rule{{ c.rules.length > 1 ? "s" : "" }}
+              </text>
+              <title>{{ c.label }}{{ c.sub ? ` (${c.sub})` : "" }} · {{ formatNumber(c.connections) }} connections · {{ formatBytes(c.bytes) }}</title>
+            </g>
+          </svg>
+          <div v-if="hoverLink" class="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-ink-950/95 px-3 py-1.5 text-xs shadow ring-1 ring-ink-700">
+            <div v-for="e in hoverLink.edges.slice(0, 3)" :key="`${e.src}-${e.dst}`" class="mono">{{ e.src }} → {{ e.dst }}
+              <span class="font-sans text-ink-400">· {{ formatNumber(e.connections) }} conns · {{ formatBytes(e.bytes) }}</span></div>
+            <div v-if="hoverLink.edges.length > 3" class="text-ink-400">and {{ hoverLink.edges.length - 3 }} more</div>
+            <div v-if="hoverLink.rules.length" class="mt-0.5" :style="{ color: linkColor(hoverLink) }">{{ hoverLink.rules.map(ruleName).join(", ") }}</div>
+          </div>
+        </div>
+        <div class="flex justify-between gap-3 border-t border-ink-800 px-4 py-2 text-[11px] text-ink-400">
+          <span>Hover a host to trace its conversations; click it for details. Dashed cards group hosts that only talked to one busy host.</span>
+          <span class="flex shrink-0 items-center gap-2">
+            <span v-if="data.truncated">{{ data.edges.length }} of {{ formatNumber(data.total_edges) }} host pairs</span>
+            <select v-model.number="limit" class="input !w-auto !py-0.5 text-[11px]" aria-label="Host pairs to load" @change="load">
+              <option :value="75">75 pairs</option><option :value="150">150 pairs</option><option :value="300">300 pairs</option><option :value="500">500 pairs</option>
+            </select>
+          </span>
         </div>
       </div>
 
-      <aside class="panel p-4">
-        <p v-if="!selected" class="text-ink-400">Select a host.</p>
-        <div v-else class="space-y-3">
+      <aside class="panel space-y-4 p-4">
+        <template v-if="!selected">
           <div>
-            <div class="mono text-lg text-ink-100">{{ selected.id }}</div>
-            <div class="text-xs text-ink-400">{{ selected.internal ? "Internal (home network)" : "External" }}</div>
+            <h2 class="panel-title">What stands out</h2>
+            <p class="mt-1 text-xs text-ink-400">Hosts named in open detections, worst first. Click one to trace it on the graph.</p>
           </div>
+          <p v-if="!standouts.length" class="text-sm text-ink-400">No host here has an open detection.</p>
+          <ul class="space-y-2">
+            <li v-for="c in standouts" :key="c.id">
+              <button type="button" class="w-full rounded-lg bg-ink-850 px-3 py-2 text-left hover:bg-ink-800"
+                @click="select(c.id)" @mouseenter="hoverId = c.id" @mouseleave="hoverId = null">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate font-medium text-ink-100">{{ c.label }}</span>
+                  <SeverityBadge :severity="c.severity" />
+                </div>
+                <div v-if="c.sub" class="mono text-[11px] text-ink-400">{{ c.sub }}</div>
+                <div class="mt-1 text-xs text-ink-300">{{ c.rules.map(ruleName).join(" · ") }}</div>
+              </button>
+            </li>
+          </ul>
+        </template>
+
+        <template v-else>
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="break-all text-lg font-semibold text-ink-100">{{ selected.label }}</div>
+              <div v-if="selected.sub" class="mono break-all text-xs text-ink-400">{{ selected.sub }}</div>
+              <div class="mt-0.5 text-xs text-ink-400">{{ selected.internal ? "Inside the home network" : "Outside (internet)" }}</div>
+            </div>
+            <button type="button" class="btn-ghost !px-2 !py-1 text-xs" aria-label="Close details" @click="select(null)">✕</button>
+          </div>
+
           <dl class="grid grid-cols-2 gap-1 text-xs">
             <dt class="text-ink-400">Connections</dt><dd>{{ formatNumber(selected.connections) }}</dd>
             <dt class="text-ink-400">Bytes</dt><dd>{{ formatBytes(selected.bytes) }}</dd>
-            <dt class="text-ink-400">Peers</dt><dd>{{ selected.degree }}</dd>
-            <dt class="text-ink-400">Detections</dt><dd class="flex items-center gap-1">{{ selected.detections }} <SeverityBadge :severity="selected.max_severity" /></dd>
+            <template v-if="selected.node">
+              <dt class="text-ink-400">Peers</dt><dd>{{ selected.node.degree }}</dd>
+              <dt class="text-ink-400">Detections</dt><dd class="flex items-center gap-1">{{ selected.node.detections }} <SeverityBadge :severity="selected.severity" /></dd>
+            </template>
           </dl>
-          <div class="flex flex-wrap gap-2">
-            <RouterLink class="btn-ghost !py-1 text-xs" :to="{ path: '/traffic', query: { investigation, evidence: evidenceId || undefined, ip: selected.id } }">Connections</RouterLink>
-            <RouterLink v-if="selected.detections" class="btn-ghost !py-1 text-xs" :to="{ path: '/detections', query: { investigation, ip: selected.id } }">Detections</RouterLink>
+
+          <div v-if="selected.rules.length">
+            <h3 class="panel-title mb-1">Why it is flagged</h3>
+            <ul class="space-y-0.5 text-sm text-ink-200">
+              <li v-for="r in selected.rules" :key="r">{{ ruleName(r) }}</li>
+            </ul>
           </div>
-          <div>
-            <h3 class="panel-title mb-1">Peers</h3>
-            <ul class="max-h-80 space-y-1 overflow-y-auto text-xs">
-              <li v-for="e in peers" :key="`${e.src}-${e.dst}`" class="flex justify-between gap-2 rounded bg-ink-850 px-2 py-1">
-                <button class="mono text-accent-400 hover:underline" @click="selected = pos.get(e.src === selected.id ? e.dst : e.src) ?? null">
-                  {{ e.src === selected.id ? "→" : "←" }} {{ e.src === selected.id ? e.dst : e.src }}
-                </button>
-                <span class="text-ink-400">{{ formatNumber(e.connections) }} · {{ formatBytes(e.bytes) }}</span>
+
+          <div v-if="selected.node" class="flex flex-wrap gap-2">
+            <RouterLink class="btn-ghost !py-1 text-xs" :to="{ path: '/traffic', query: { investigation, evidence: evidenceId || undefined, ip: selected.id } }">Connections</RouterLink>
+            <RouterLink v-if="selected.node.detections" class="btn-ghost !py-1 text-xs" :to="{ path: '/detections', query: { investigation, ip: selected.id } }">Detections</RouterLink>
+          </div>
+
+          <div v-if="selected.kind === 'group'">
+            <h3 class="panel-title mb-1">{{ selected.members.length }} hosts</h3>
+            <p class="mb-2 text-xs text-ink-400">Each talked only to
+              <button type="button" class="mono text-accent-400 hover:underline" @click="selectIp(selected.hub!)">{{ cardById.get(selected.hub!)?.label ?? selected.hub }}</button>
+              in this view.</p>
+            <ul class="max-h-72 space-y-1 overflow-y-auto text-xs">
+              <li v-for="m in sortedMembers" :key="m.id" class="flex justify-between gap-2 rounded bg-ink-850 px-2 py-1">
+                <RouterLink class="mono truncate text-accent-400 hover:underline" :to="{ path: '/traffic', query: { investigation, evidence: evidenceId || undefined, ip: m.id } }">{{ m.name || m.id }}</RouterLink>
+                <span class="shrink-0 text-ink-400">{{ formatNumber(m.connections) }} · {{ formatBytes(m.bytes) }}</span>
               </li>
             </ul>
-            <p v-if="peers[0]" class="mt-2 text-[11px] text-ink-500">Busiest pair first seen {{ formatDateTime(peers[0].first) }}</p>
           </div>
-        </div>
+
+          <div v-else>
+            <h3 class="panel-title mb-1">Talked to</h3>
+            <ul class="max-h-80 space-y-1 overflow-y-auto text-xs">
+              <li v-for="p in peers" :key="`${p.edge.src}-${p.edge.dst}`" class="rounded bg-ink-850 px-2 py-1">
+                <div class="flex justify-between gap-2">
+                  <button type="button" class="truncate text-left text-accent-400 hover:underline" @click="selectIp(p.ip)">
+                    <span class="text-ink-400">{{ p.out ? "→" : "←" }}</span> {{ p.name || p.ip }}
+                  </button>
+                  <span class="shrink-0 text-ink-400">{{ formatNumber(p.edge.connections) }} · {{ formatBytes(p.edge.bytes) }}</span>
+                </div>
+                <div v-if="p.name" class="mono text-[10.5px] text-ink-500">{{ p.ip }}</div>
+                <div v-if="p.edge.detections" class="mt-0.5" :style="{ color: SEVERITY_COLOR[p.edge.detections.max_severity] }">
+                  {{ p.edge.detections.rules.map(ruleName).join(", ") }}
+                </div>
+              </li>
+            </ul>
+            <p v-if="peers[0]?.edge.first" class="mt-2 text-[11px] text-ink-500">First conversation shown started {{ formatDateTime(peers[0].edge.first) }}</p>
+          </div>
+        </template>
       </aside>
     </div>
+    <p v-else-if="loading" class="text-ink-400">Loading graph…</p>
   </div>
 </template>

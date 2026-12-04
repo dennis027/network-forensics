@@ -167,9 +167,16 @@ export interface StackResult { dataset: string; field: string; order: "common" |
 export interface LibraryHunt { key: string; name: string; dataset: string; stack_field: string; order: "common" | "rare"; params: Record<string, string | number>; description: string }
 export interface SavedHunt { id: number; name: string; description: string; dataset: string; params: Record<string, string | number>; stack_field: string; owner: string; shared: boolean; editable: boolean }
 
-export interface GraphNode { id: string; internal: boolean; connections: number; bytes: number; degree: number; detections: number; max_severity: Severity | null }
-export interface GraphEdge { src: string; dst: string; connections: number; bytes: number; first: string | null; last: string | null }
-export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean; total_edges: number }
+export interface GraphNode {
+  id: string; name: string | null; internal: boolean; connections: number; bytes: number; degree: number;
+  detections: number; max_severity: Severity | null; rules: string[];
+}
+export interface EdgeDetections { count: number; max_severity: Severity; rules: string[] }
+export interface GraphEdge {
+  src: string; dst: string; connections: number; bytes: number; first: string | null; last: string | null;
+  detections: EdgeDetections | null;
+}
+export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; rule_names: Record<string, string>; truncated: boolean; total_edges: number }
 
 export interface TimelineEvent {
   ts: string;
